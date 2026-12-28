@@ -23,6 +23,14 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -131,5 +139,55 @@ public class GeneralUtilsTest {
 
     path = splitVariable("arr.0.id");
     assertEquals(GeneralUtils.getNodeAtPath(container, path).asText(), "node-1");
+  }
+
+  /**
+   * Jackson's DefaultPrettyPrinter tracks its indent depth in a mutable field, so
+   * an instance shared between threads produces incorrect indentation.
+   */
+  @Test
+  public void testJsonPrettyConcurrent() throws Exception {
+    JsonNode node = JsonUtils.decode("{\"a\":1,\"b\":{\"c\":{\"d\":2}},\"e\":[{\"f\":1}]}");
+    String expected = "{\n"
+        + "  \"a\": 1,\n"
+        + "  \"b\": {\n"
+        + "    \"c\": {\n"
+        + "      \"d\": 2\n"
+        + "    }\n"
+        + "  },\n"
+        + "  \"e\": [ {\n"
+        + "    \"f\": 1\n"
+        + "  } ]\n"
+        + "}";
+
+    int threads = 8;
+    int iterations = 2000;
+    CountDownLatch start = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(threads);
+    try {
+      List<Future<Integer>> results = new ArrayList<>();
+      for (int i = 0; i < threads; i++) {
+        results.add(executor.submit(() -> {
+          start.await();
+          int mismatches = 0;
+          for (int j = 0; j < iterations; j++) {
+            if (!expected.equals(GeneralUtils.jsonPretty(node))) {
+              mismatches++;
+            }
+          }
+          return mismatches;
+        }));
+      }
+      start.countDown();
+
+      int mismatches = 0;
+      for (Future<Integer> result : results) {
+        mismatches += result.get(30, TimeUnit.SECONDS);
+      }
+      assertEquals(mismatches, 0);
+    } finally {
+      executor.shutdownNow();
+    }
+    assertEquals(GeneralUtils.jsonPretty(node), expected);
   }
 }
